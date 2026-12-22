@@ -1,136 +1,131 @@
 # The Kitchen Doc
 
-A personal recipe app for browsing, organizing, and managing a family recipe collection. Live at [www.thekitchendoc.com](https://www.thekitchendoc.com).
+A full-stack recipe platform that turned a family's Google Doc cookbook into a searchable web app, with role-based access, AI-assisted recipe entry, and an admin dashboard.
+
+**Live site:** [www.thekitchendoc.com](https://www.thekitchendoc.com)
+
+![The Kitchen Doc homepage, showing recipe categories with cover photos](docs/images/home.jpg)
+
+## Overview
+
+My family's recipes lived in one long Google Doc that was hard to search and harder to cook from. I designed and built The Kitchen Doc to replace it. I wrote a pipeline that parsed the original document into structured data and imported it into PostgreSQL, then built the app around it for browsing, cooking from, and adding to the collection. It now holds more than 500 recipes across 16 categories.
+
+## Features
+
+**Browsing and cooking**
+- Browse by category or tag, with recipe variations linked to their parent recipe
+- Search titles, ingredients, categories, and tags, with labels showing where each result matched
+- Scale servings up or down, with amounts rounded to practical kitchen fractions (½, ⅓, ¾)
+- Save favorites, keep private notes on any recipe, and open a print-friendly view
+
+**Creating and managing**
+- Paste in plain recipe text and have Claude convert it into an editable, structured recipe
+- Create and edit recipes with grouped ingredients, nested steps, tags, and photo uploads
+- Manage recipes, users, and access requests from an admin dashboard, with drag-and-drop category ordering
+
+**Accounts and access**
+- Sign in with GitHub, Google, or an emailed magic link
+- Request a higher role from the profile page, with email notifications for admins and requesters
+- Preview the site as another role (admins only)
+
+![Search results for "chicken", labeled by where each recipe matched](docs/images/search.jpg)
 
 ## Tech Stack
 
-| Layer | Technology |
+| Area | Technology |
 |---|---|
-| Framework | Next.js 16 (App Router, JavaScript, no TypeScript) |
-| Styling | Tailwind CSS v4 |
-| ORM | Prisma 7 with `@prisma/adapter-pg` (connection pooling via `pg`) |
-| Database | PostgreSQL hosted on Supabase |
-| Auth | NextAuth v5 (beta) — GitHub OAuth, Google OAuth, magic link email |
-| Storage | Supabase Storage (recipe images) |
-| Email | Resend SDK (magic links, role request notifications) |
-| AI | Anthropic API (recipe parsing from raw HTML) |
-| Deployment | Vercel |
+| Framework | Next.js 16 (App Router, Server Components, Server Actions), React 19 |
+| Language | JavaScript |
+| Styling | Tailwind CSS 4 |
+| Database | PostgreSQL (Supabase) with Prisma 7 |
+| Authentication | NextAuth v5 (Auth.js) with JWT sessions |
+| AI | Claude API (Anthropic SDK) |
+| Storage and email | Supabase Storage, Resend |
+| Testing | Jest 30 |
+| Hosting | Vercel |
 
-## Key Config Notes
+## Engineering Highlights
 
-- **`prisma.config.ts`** — Prisma configuration. Uses `DIRECT_URL` for the datasource and `DATABASE_URL` for migrations/direct access. Both point to Supabase.
-- **`src/lib/prisma.js`** — Prisma client singleton. Uses `DATABASE_URL` in production and `DIRECT_URL` in development (Supabase requires the pooled URL in production via `@prisma/adapter-pg`).
-- **`src/proxy.js`** — Next.js middleware (exported as `proxy`, re-exported from `middleware.js`). Handles auth-gating for `/admin`, `/my-recipes`, and `/recipes` routes. Uses `realRole` so admin preview mode never locks out a real ADMIN.
-- **`src/auth.js`** — NextAuth v5 config. JWT session strategy. Providers: GitHub, Google, and a custom `magic-link` Credentials provider. The `signIn` callback upserts users on OAuth sign-in. The `session` callback sets `realRole` and applies admin preview mode via cookie.
+- **Validated AI output.** Model responses are parsed, stripped of HTML, and checked against a Zod schema before they reach the form. Nothing is saved until a person reviews it, and refusals, truncated replies, and API failures each show a specific message. See [`parseRecipe.js`](src/app/actions/parseRecipe.js).
+- **Layered authorization.** Route protection in [`proxy.js`](src/proxy.js) is backed by role and ownership checks inside the server actions, so contributors can only change their own recipes. Signed-out visitors see a locked preview, and the ingredients and steps are never queried for them.
+- **Safe role preview.** Sessions track an admin's real role separately from the role being previewed, so admins can test the site as another role without locking themselves out. See [`auth.js`](src/auth.js).
+- **Relational recipe model.** Ingredient groups, nested sub-steps, and variations are modeled as [relations](prisma/schema.prisma) instead of blobs of text, which makes ingredient search and serving scaling possible. Multi-table writes run in transactions.
+- **Repeatable data import.** The [import scripts](scripts) separate parsing from loading so the output can be reviewed in between. The database import skips existing recipes and supports dry runs.
 
-## Environment Variables
+## Roles
+
+| Role | Access |
+|---|---|
+| Visitor | Browse and search, with a locked preview of each recipe |
+| Viewer | Full recipes, favorites, private notes, and role requests |
+| Contributor | Everything a viewer has, plus creating recipes and managing their own |
+| Admin | Everything, including AI parsing, the admin dashboard, and role preview |
+
+## Getting Started
+
+**Requirements:** Node.js 20 and a PostgreSQL database. Image uploads need a public Supabase Storage bucket named `recipe-images`.
+
+```bash
+git clone https://github.com/TMataconis/thekitchendoc.git
+cd thekitchendoc
+npm install
+```
 
 Create a `.env.local` file in the project root:
 
 ```bash
-# Database (Supabase)
-DATABASE_URL=          # Pooled connection string (used in production and for Prisma migrations)
-DIRECT_URL=            # Direct connection string (used in development)
+# Database
+DATABASE_URL=                # Pooled connection, used in production
+DIRECT_URL=                  # Direct connection, used in development and for migrations
 
-# NextAuth v5
-AUTH_SECRET=           # Random secret — generate with: openssl rand -base64 32
-NEXTAUTH_URL=          # Full base URL, e.g. http://localhost:3000 (dev) or https://www.thekitchendoc.com (prod)
-
-# GitHub OAuth
+# Authentication
+AUTH_SECRET=                 # Generate with: openssl rand -base64 32
+NEXTAUTH_URL=http://localhost:3000
 GITHUB_CLIENT_ID=
 GITHUB_CLIENT_SECRET=
-
-# Google OAuth
 GOOGLE_CLIENT_ID=
 GOOGLE_CLIENT_SECRET=
 
-# Resend (email)
-RESEND_API_KEY=        # Used for magic link emails and role request notifications
-
-# Supabase Storage
-SUPABASE_URL=
+# Services
+ANTHROPIC_API_KEY=           # AI recipe parsing
+SUPABASE_URL=                # Image storage
 SUPABASE_SERVICE_ROLE_KEY=
-
-# Anthropic (AI recipe parsing)
-ANTHROPIC_API_KEY=
-
-# App config
-ADMIN_EMAIL=           # Email address that receives role request notifications
+RESEND_API_KEY=              # Magic links and notifications
+ADMIN_EMAIL=                 # Receives role requests
 ```
 
-## Getting Started
+Set up the database and start the app:
 
 ```bash
-git clone https://github.com/your-username/thekitchendoc.git
-cd thekitchendoc
-npm install
-
-# Copy and fill in your environment variables
-cp .env.example .env.local   # or create .env.local manually
-
-# Generate the Prisma client
 npx prisma generate
-
-# Run the development server
+npx prisma migrate deploy
 npm run dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000).
-
-## Scripts
-
-### npm scripts
-
-| Command | Description |
-|---|---|
-| `npm run dev` | Start the Next.js dev server |
-| `npm run build` | Run `prisma generate` then build for production |
-| `npm start` | Start the production server |
-| `npm test` | Run the Jest test suite |
-
-### Import scripts (`/scripts`)
-
-These are one-off CJS scripts for bulk data import. Run them in order:
-
-| Script | Description |
-|---|---|
-| `node scripts/parseRecipes.cjs` | Parses `Meals.html` (Google Doc export) into structured JSON. Outputs `scripts/output.json` — review before proceeding. |
-| `node scripts/importRecipes.cjs` | Reads `scripts/output.json` and bulk-inserts recipes, categories, and tags into the database via Prisma. |
-| `node scripts/uploadImages.cjs` | Reads `scripts/output.json`, uploads each recipe image to Supabase Storage, and updates `imageUrl` in the database. Set `DRY_RUN=1` to preview without writing. |
-
-## Roles
-
-| Role | Permissions |
-|---|---|
-| `ADMIN` | Full access — manage recipes, categories, tags, users, and role requests. Can toggle a preview mode to browse as any role. |
-| `CONTRIBUTOR` | Access to `/admin` recipe management. Can create, edit, and manage recipes. |
-| `VIEWER` | Read-only access to recipes, categories, and tags. Can submit a role upgrade request from their profile. |
-
-## Features
-
-- **Homepage** — Category grid with cover images, gradient overlays, and recipe counts
-- **Recipe browsing** — Browse by category or tag; flat image grid with parent/variation ordering
-- **Recipe detail** — Full recipe view with ingredients, steps, servings, and image; locked preview for unauthenticated visitors
-- **Tags** — Tag index and per-tag recipe listing with breadcrumbs
-- **Search** — Header search across recipes
-- **Authentication** — GitHub OAuth, Google OAuth, and magic link email sign-in
-- **Profile** — View account details; submit a role upgrade request with an optional message
-- **Role requests** — Admin management page to approve or deny requests with a comment; email notifications to both admin and requester via Resend
-- **My Recipes** — Authenticated recipe list, favorites, and new recipe form
-- **Admin — Categories** — Drag-and-drop reorder (pointer and touch), sort order management, mobile-responsive
-- **Admin — Recipes** — Recipe table with edit/delete
-- **Admin — Users** — User list with role management
-- **Admin — Requests** — Approve/deny role upgrade requests
-- **Preview mode** — Admins can browse as VIEWER or CONTRIBUTOR to test the experience
-- **Forbidden page** — Styled 403 page for unauthorized access attempts
-- **AI recipe parsing** — Anthropic API integration for parsing raw recipe HTML into structured data
+Open [http://localhost:3000](http://localhost:3000). The first account to sign in becomes the admin.
 
 ## Testing
-
-Tests live in `__tests__/api/`. The suite uses Jest 30 with ESM module mocking (`jest.unstable_mockModule`) and requires Node 20.
 
 ```bash
 npm test
 ```
 
-Current coverage: API route handlers for `POST /api/role-requests`, `GET /api/role-requests`, and `PATCH /api/role-requests/[id]`.
+The Jest suite covers the role request API and AI recipe parsing, including permission checks, malformed model output, and API failures. The `test` script expects Node 20.20.2 installed through [nvm](https://github.com/nvm-sh/nvm).
+
+## Project Structure
+
+```
+src/
+  app/            Pages, API routes, and server actions
+  components/     Shared UI components
+  lib/            Prisma client
+  auth.js         Authentication and session logic
+  proxy.js        Route protection
+prisma/           Schema, migrations, and seed data
+scripts/          Google Doc parsing and import pipeline
+__tests__/        Jest tests
+```
+
+## Author
+
+Built by Thomas Mataconis · [GitHub](https://github.com/TMataconis)
