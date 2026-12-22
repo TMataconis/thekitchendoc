@@ -15,11 +15,17 @@ function PasteStep({ onParsed }) {
   function handleParse() {
     setError(null);
     startTransition(async () => {
-      const result = await parseRecipe(text);
-      if (result.error) {
-        setError(result.error);
-      } else {
-        onParsed(result.recipe);
+      try {
+        const result = await parseRecipe(text);
+        if (result.error) {
+          setError(result.error);
+        } else {
+          onParsed(result.recipe);
+        }
+      } catch (err) {
+        // The action itself failed, e.g. a dropped connection or server timeout.
+        console.error("Recipe parsing failed:", err);
+        setError("Something went wrong while parsing. Please try again.");
       }
     });
   }

@@ -5,7 +5,7 @@ import { z } from "zod";
 import { auth } from "@/auth";
 import { prisma } from "@/lib/prisma";
 
-const MODEL = "claude-sonnet-4-5";
+const MODEL = "claude-sonnet-5-6";
 
 function buildSystemPrompt(categories) {
   const categoryList = categories
@@ -137,6 +137,31 @@ function sanitizeParsed(data) {
   };
 }
 
+// ── API errors ───────────────────────────────────────────────────────────────
+
+function apiErrorMessage(err) {
+  // Connection errors extend APIError, so check them first.
+  if (err instanceof Anthropic.APIConnectionError) {
+    return "Couldn't reach the AI service. Check your connection and try again.";
+  }
+  if (
+    err instanceof Anthropic.AuthenticationError ||
+    err instanceof Anthropic.PermissionDeniedError
+  ) {
+    return "The AI service rejected our credentials. Check the Anthropic API key.";
+  }
+  if (err instanceof Anthropic.NotFoundError) {
+    return "The configured AI model isn't available. It may have been retired.";
+  }
+  if (err instanceof Anthropic.RateLimitError) {
+    return "The AI service is rate limiting requests. Wait a minute and try again.";
+  }
+  if (err instanceof Anthropic.InternalServerError) {
+    return "The AI service is temporarily unavailable. Please try again shortly.";
+  }
+  return "The AI service couldn't process this request. Check the server logs for details.";
+}
+
 // ── Server action ─────────────────────────────────────────────────────────────
 
 export async function parseRecipe(rawText) {
@@ -158,19 +183,43 @@ export async function parseRecipe(rawText) {
 
   const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
 
-  let responseText;
+  let message;
   try {
-    const message = await client.messages.create({
+    message = await client.messages.create({
       model: MODEL,
-      max_tokens: 4096,
+      // Covers thinking plus the JSON for a long recipe.
+      max_tokens: 16000,
+      thinking: { type: "adaptive" },
+      output_config: { effort: "low" },
       system: buildSystemPrompt(categories),
       messages: [{ role: "user", content: trimmed }],
     });
-    responseText = message.content[0]?.text ?? "";
   } catch (err) {
     console.error("Anthropic API error:", err);
-    return { error: "Failed to reach the AI service. Check your API key." };
+    return { error: apiErrorMessage(err) };
   }
+
+  if (message.stop_reason !== "end_turn") {
+    console.error("Anthropic response stopped early:", {
+      id: message.id,
+      stop_reason: message.stop_reason,
+      stop_details: message.stop_details,
+      usage: message.usage,
+    });
+    if (message.stop_reason === "max_tokens") {
+      return { error: "This recipe is too long to parse in one go. Try pasting a shorter section." };
+    }
+    if (message.stop_reason === "refusal") {
+      return { error: "The AI declined to parse this text. Try editing it, or use the blank form." };
+    }
+    return { error: "The AI didn't finish parsing this recipe. Please try again." };
+  }
+
+  // Thinking blocks can come before the text, so select by type.
+  const responseText = message.content
+    .filter((block) => block.type === "text")
+    .map((block) => block.text)
+    .join("");
 
   // Strip any accidental markdown code fences
   const jsonText = responseText
@@ -186,7 +235,13 @@ export async function parseRecipe(rawText) {
     return { error: "AI returned invalid JSON. Please try again." };
   }
 
-  const sanitized = sanitizeParsed(raw);
+  let sanitized;
+  try {
+    sanitized = sanitizeParsed(raw);
+  } catch (err) {
+    console.error("Unexpected recipe structure:", err, "Raw response:", responseText);
+    return { error: "AI response didn't match expected recipe structure. Please try again." };
+  }
 
   const result = ParsedRecipeSchema.safeParse(sanitized);
   if (!result.success) {
